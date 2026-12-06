@@ -1,584 +1,223 @@
-<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8" />
-  <script async src="https://www.googletagmanager.com/gtm.js?id=GTM-M52RX5V9"></script>
-<script>
-  window.dataLayer = window.dataLayer || [];
-  function gtag(){dataLayer.push(arguments);}
-  gtag('js', new Date());
-</script>
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>DataRole AI - Honest Data Analyst Resume & Skill-Gap Audit</title>
-  <meta name="description" content="Get an honest Evidence-Gap Audit, a 48-hour SQL/Power BI Portfolio Project, and a NotebookLM interview pack sent straight to your inbox." />
-  
-  <!-- Classic Orange 'D' Brand Favicon -->
-  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%23F97316'/><text x='50%' y='53%' dominant-baseline='middle' text-anchor='middle' fill='white' font-family='Plus Jakarta Sans, Arial, sans-serif' font-weight='800' font-size='18'>D</text></svg>" />
+/*!
+ * DataRole AI - form safeguards (drop-in), v2
+ *
+ * What it does, before your existing submit code runs:
+ *   1. Shows a short notice (data and analytics roles only, remove sensitive details).
+ *   2. Adds a required consent checkbox that links to the Privacy Policy and Terms.
+ *   3. Adds a hidden trap field that real people never fill in.
+ *   4. Blocks the submit when the resume, job description or email looks wrong,
+ *      or when the resume contains an Aadhaar or PAN number.
+ *   5. Makes the same browser wait between reports (cooldown).
+ *
+ * It does NOT replace your existing submit code. If a check fails it stops the
+ * submit and shows a message. If everything passes, your code runs as before.
+ *
+ * Install: save as /form-safeguards.js in your project, then add this line
+ * just before </body> in your page:
+ *     <script src="/form-safeguards.js" defer></script>
+ *
+ * Assumptions (change CONFIG if your page differs):
+ *   - The form (or a wrapper around it) has id="audit-form".
+ *   - The first textarea is the resume, the second textarea is the job description.
+ *   - There is one email input and one submit button.
+ *
+ * Changes in v2:
+ *   - Checks no longer run twice when a button click leads to a form submit.
+ *   - The submit button selector no longer picks the wrong button.
+ *   - A console warning appears if the form or fields are not found.
+ *   - The trap field has a name that browsers do not autofill.
+ *   - The consent checkbox has a name and a timestamp field, so the values
+ *     are sent if your code posts the form fields.
+ *   - Aadhaar and PAN numbers in the resume are blocked.
+ *   - window.drSafeguards.clearCooldown() lets your code reset the wait
+ *     when the report request fails.
+ *
+ * Important: these checks run in the visitor's browser. They stop honest mistakes
+ * and simple bots. A script that posts straight to your Make.com webhook skips
+ * them, so repeat the same checks inside Make.com.
+ */
+(function () {
+  "use strict";
 
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+  var CONFIG = {
+    formId: "audit-form",
+    minResumeChars: 200,
+    maxResumeChars: 15000,
+    minJdChars: 80,
+    maxJdChars: 8000,
+    cooldownSeconds: 120,
+    privacyUrl: "/privacy.html",
+    termsUrl: "/terms.html",
+    storageKey: "dr_last_submit",
+    trapName: "dr_hp_field"
+  };
 
-  <style>
-    :root {
-      --bg-page: #FFFFFF;
-      --bg-subtle: #F9FAFB;
-      --bg-warm-tint: #FFF7ED;
-      --border-light: #E5E7EB;
-      --border-warm: #FFEDD5;
-      --text-primary: #111827;
-      --text-secondary: #4B5563;
-      --text-muted: #6B7280;
-      --brand-orange: #F97316;
-      --brand-orange-hover: #EA580C;
-      --brand-orange-dark: #9A3412;
-      --dark-footer: #0F172A;
-      --shadow-workspace: 0 12px 32px -4px rgba(17, 24, 39, 0.06), 0 4px 12px -2px rgba(17, 24, 39, 0.03);
+  function ready(fn) {
+    if (document.readyState !== "loading") { fn(); }
+    else { document.addEventListener("DOMContentLoaded", fn); }
+  }
+
+  function make(tag, attrs, html) {
+    var node = document.createElement(tag);
+    Object.keys(attrs || {}).forEach(function (key) { node.setAttribute(key, attrs[key]); });
+    if (html) { node.innerHTML = html; }
+    return node;
+  }
+
+  function readStore(key) {
+    try { return Number(window.localStorage.getItem(key) || 0); } catch (e) { return 0; }
+  }
+
+  function writeStore(key, value) {
+    try { window.localStorage.setItem(key, String(value)); } catch (e) { /* storage blocked: skip cooldown */ }
+  }
+
+  function removeStore(key) {
+    try { window.localStorage.removeItem(key); } catch (e) { /* storage blocked: nothing to clear */ }
+  }
+
+  ready(function () {
+    var root = document.getElementById(CONFIG.formId);
+    if (!root) {
+      console.warn("form-safeguards: no element with id '" + CONFIG.formId + "' found. Safeguards are off.");
+      return;
+    }
+    var form = root.tagName === "FORM" ? root : root.querySelector("form");
+    var scope = form || root;
+
+    var areas = scope.querySelectorAll("textarea");
+    var resumeEl = areas[0];
+    var jdEl = areas[1];
+    var emailEl = scope.querySelector('input[type="email"]') ||
+                  scope.querySelector('input[name*="mail" i], input[id*="mail" i]');
+    var submitBtn = scope.querySelector('button[type="submit"], input[type="submit"], button:not([type])') ||
+                    scope.querySelector("button");
+
+    if (!resumeEl || !jdEl || !emailEl || !submitBtn) {
+      console.warn("form-safeguards: could not find two textareas, an email input and a button. Safeguards are off.");
+      return;
     }
 
-    * { box-sizing: border-box; margin: 0; padding: 0; }
-    html { scroll-behavior: smooth; }
+    /* ---------- styles (neutral, inherit the page's fonts and colours) ---------- */
+    var style = make("style", {}, [
+      ".dr-safe-notice{margin:12px 0;padding:10px 12px;border-left:3px solid currentColor;font-size:.9em;line-height:1.5;opacity:.85}",
+      ".dr-safe-consent{display:flex;gap:8px;align-items:flex-start;margin:12px 0;font-size:.9em;line-height:1.5;cursor:pointer}",
+      ".dr-safe-consent input{margin-top:3px;flex:none}",
+      ".dr-safe-trap{position:absolute!important;left:-10000px!important;width:1px;height:1px;overflow:hidden}",
+      ".dr-safe-msg{margin:10px 0;font-size:.92em;line-height:1.5;color:#b3261e;min-height:0}",
+      ".dr-safe-msg:empty{display:none}"
+    ].join(""));
+    document.head.appendChild(style);
 
-    body {
-      font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
-      background-color: var(--bg-page);
-      color: var(--text-primary);
-      line-height: 1.6;
-      font-size: 15px;
-      -webkit-font-smoothing: antialiased;
+    /* ---------- injected elements ---------- */
+    var notice = make("div", { "class": "dr-safe-notice" },
+      "Right now this tool supports data and analytics roles only. " +
+      "Before you paste, remove Aadhaar or PAN numbers, date of birth and home address from your resume text.");
+
+    var consentLabel = make("label", { "class": "dr-safe-consent" },
+      '<input type="checkbox" id="dr-consent" name="consent" value="yes">' +
+      '<span>I agree to the <a href="' + CONFIG.privacyUrl + '" target="_blank" rel="noopener">Privacy Policy</a> and ' +
+      '<a href="' + CONFIG.termsUrl + '" target="_blank" rel="noopener">Terms</a>. ' +
+      "My text is processed by Google Gemini and Make.com to create my report.</span>");
+    var consentEl = consentLabel.querySelector("input");
+
+    var consentTimeEl = make("input", { type: "hidden", name: "consent_at", value: "" });
+
+    var trap = make("div", { "class": "dr-safe-trap", "aria-hidden": "true" },
+      '<label>Leave this field empty <input type="text" name="' + CONFIG.trapName + '" tabindex="-1" autocomplete="off"></label>');
+    var trapEl = trap.querySelector("input");
+
+    var message = make("div", { "class": "dr-safe-msg", role: "alert", "aria-live": "polite" });
+
+    var anchor = submitBtn;
+    anchor.parentNode.insertBefore(notice, anchor);
+    anchor.parentNode.insertBefore(consentLabel, anchor);
+    anchor.parentNode.insertBefore(consentTimeEl, anchor);
+    anchor.parentNode.insertBefore(trap, anchor);
+    anchor.parentNode.insertBefore(message, anchor);
+
+    /* ---------- checks ---------- */
+    function showError(text) {
+      message.textContent = text;
+      if (typeof message.scrollIntoView === "function") {
+        message.scrollIntoView({ block: "center", behavior: "smooth" });
+      }
     }
 
-    a { text-decoration: none; color: inherit; }
-    .container { max-width: 1060px; margin: 0 auto; padding: 0 24px; }
+    function check() {
+      if (trapEl.value) { return { silent: true }; }
 
-    header {
-      position: sticky;
-      top: 0;
-      z-index: 50;
-      background: rgba(255, 255, 255, 0.96);
-      backdrop-filter: blur(8px);
-      border-bottom: 1px solid var(--border-light);
+      var resume = (resumeEl.value || "").trim();
+      var jd = (jdEl.value || "").trim();
+      var email = (emailEl.value || "").trim();
+
+      if (resume.length < CONFIG.minResumeChars) {
+        return { error: "Your resume text looks too short. Paste the full text (at least " + CONFIG.minResumeChars + " characters)." };
+      }
+      if (resume.length > CONFIG.maxResumeChars) {
+        return { error: "Your resume text is too long. Keep it under " + CONFIG.maxResumeChars + " characters." };
+      }
+      if (/\b\d{4}[ -]?\d{4}[ -]?\d{4}\b/.test(resume) || /\b[A-Z]{5}\d{4}[A-Z]\b/i.test(resume)) {
+        return { error: "Remove Aadhaar or PAN numbers from your resume text before you continue." };
+      }
+      if (jd.length < CONFIG.minJdChars) {
+        return { error: "The job description looks too short. Paste the full text (at least " + CONFIG.minJdChars + " characters)." };
+      }
+      if (jd.length > CONFIG.maxJdChars) {
+        return { error: "The job description is too long. Keep it under " + CONFIG.maxJdChars + " characters." };
+      }
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) {
+        return { error: "Enter a valid email address. Your report is sent there." };
+      }
+      if (!consentEl.checked) {
+        return { error: "Tick the box to accept the Privacy Policy and Terms." };
+      }
+      var waitMs = readStore(CONFIG.storageKey) + CONFIG.cooldownSeconds * 1000 - Date.now();
+      if (waitMs > 0) {
+        return { error: "Please wait " + Math.ceil(waitMs / 1000) + " seconds before running another audit." };
+      }
+      return { ok: true };
     }
 
-    .nav-inner {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      height: 62px;
+    /* Returns true when the submit may continue, false when it was stopped. */
+    function guard(event) {
+      var result = check();
+      if (result.ok) {
+        message.textContent = "";
+        consentTimeEl.value = new Date().toISOString();
+        writeStore(CONFIG.storageKey, Date.now());
+        return true;
+      }
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if (result.error) { showError(result.error); }
+      return false;
     }
 
-    .brand {
-      display: flex;
-      align-items: center;
-      gap: 9px;
-      font-weight: 700;
-      font-size: 16.5px;
-      letter-spacing: -0.015em;
+    /* Lets your own code reset the wait, for example when the report request fails:
+       window.drSafeguards.clearCooldown(); */
+    window.drSafeguards = {
+      clearCooldown: function () { removeStore(CONFIG.storageKey); }
+    };
+
+    /* ---------- wiring: run before any other handler ---------- */
+    var clickPassedAt = 0;
+
+    if (form) {
+      document.addEventListener("submit", function (event) {
+        if (event.target !== form) { return; }
+        /* A click that already passed the checks must not be checked again. */
+        if (Date.now() - clickPassedAt < 3000) { return; }
+        guard(event);
+      }, true);
     }
 
-    .brand-badge {
-      width: 28px;
-      height: 28px;
-      background: var(--brand-orange);
-      color: #FFFFFF;
-      border-radius: 7px;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      font-weight: 700;
-      font-size: 15px;
+    var isSubmitType = !!form && (submitBtn.type === "submit");
+    if (!isSubmitType) {
+      document.addEventListener("click", function (event) {
+        if (!submitBtn.contains(event.target)) { return; }
+        if (guard(event)) { clickPassedAt = Date.now(); }
+      }, true);
     }
-
-    .brand span.ai { color: var(--brand-orange); }
-
-    .nav-links {
-      display: flex;
-      align-items: center;
-      gap: 26px;
-      font-size: 13.5px;
-      font-weight: 500;
-      color: var(--text-secondary);
-    }
-
-    .nav-links a:hover { color: var(--text-primary); }
-
-    .btn {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      gap: 6px;
-      font-weight: 600;
-      border-radius: 7px;
-      transition: all 0.2s ease;
-      cursor: pointer;
-      border: none;
-    }
-
-    .btn-sm { padding: 7px 14px; font-size: 13px; }
-    .btn-primary {
-      background: var(--brand-orange);
-      color: #FFFFFF;
-    }
-    .btn-primary:hover { background: var(--brand-orange-hover); }
-
-    .hero {
-      padding: 44px 0 32px;
-      text-align: center;
-      background: radial-gradient(circle at top center, #FFF7ED 0%, #FFFFFF 65%);
-    }
-
-    .pill-tag {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      background: var(--bg-warm-tint);
-      border: 1px solid var(--border-warm);
-      color: var(--brand-orange-dark);
-      font-size: 12px;
-      font-weight: 600;
-      padding: 4px 12px;
-      border-radius: 999px;
-      margin-bottom: 14px;
-    }
-
-    .hero h1 {
-      font-size: clamp(25px, 3.4vw, 36px);
-      font-weight: 700;
-      line-height: 1.24;
-      letter-spacing: -0.02em;
-      max-width: 660px;
-      margin: 0 auto 12px;
-      color: var(--text-primary);
-    }
-
-    .hero p.subtitle {
-      font-size: 15px;
-      color: var(--text-secondary);
-      max-width: 540px;
-      margin: 0 auto 18px;
-      font-weight: 400;
-    }
-
-    .trust-strip {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      flex-wrap: wrap;
-      gap: 10px;
-      padding: 6px 16px;
-      background: #FFFFFF;
-      border: 1px solid var(--border-light);
-      border-radius: 999px;
-      font-size: 12.5px;
-      color: var(--text-secondary);
-      font-weight: 500;
-    }
-
-    .trust-strip .divider { color: #D1D5DB; }
-
-    /* Custom Native SaaS Workspace Section */
-    .workspace-section {
-      padding: 24px 0 56px;
-      background: var(--bg-subtle);
-      border-top: 1px solid var(--border-light);
-    }
-
-    .workspace-window {
-      max-width: 720px;
-      margin: 0 auto;
-      background: #FFFFFF;
-      border: 1px solid var(--border-light);
-      border-radius: 12px;
-      box-shadow: var(--shadow-workspace);
-      overflow: hidden;
-    }
-
-    .workspace-topbar {
-      background: #F8FAFC;
-      border-bottom: 1px solid var(--border-light);
-      padding: 12px 20px;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-    }
-
-    .workspace-title {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      font-size: 13px;
-      font-weight: 600;
-      color: var(--text-primary);
-    }
-
-    .status-dot {
-      width: 8px;
-      height: 8px;
-      border-radius: 50%;
-      background: #10B981;
-    }
-
-    .workspace-eta {
-      font-size: 12px;
-      color: var(--text-muted);
-      font-weight: 500;
-    }
-
-    .workspace-form {
-      padding: 28px 28px;
-    }
-
-    .form-group {
-      margin-bottom: 20px;
-      text-align: left;
-    }
-
-    .form-label {
-      display: block;
-      font-size: 13.5px;
-      font-weight: 600;
-      color: var(--text-primary);
-      margin-bottom: 6px;
-    }
-
-    .form-textarea, .form-input {
-      width: 100%;
-      padding: 12px 14px;
-      font-family: inherit;
-      font-size: 14px;
-      color: var(--text-primary);
-      background: #FFFFFF;
-      border: 1px solid var(--border-light);
-      border-radius: 8px;
-      outline: none;
-      transition: border-color 0.2s, box-shadow 0.2s;
-    }
-
-    .form-textarea:focus, .form-input:focus {
-      border-color: var(--brand-orange);
-      box-shadow: 0 0 0 3px rgba(249, 115, 22, 0.12);
-    }
-
-    .form-textarea {
-      resize: vertical;
-      min-height: 110px;
-    }
-
-    .form-footer {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      margin-top: 24px;
-      padding-top: 18px;
-      border-top: 1px solid var(--border-light);
-    }
-
-    .privacy-note {
-      font-size: 12px;
-      color: var(--text-muted);
-    }
-
-    .btn-submit {
-      background: var(--brand-orange);
-      color: #FFFFFF;
-      font-weight: 600;
-      padding: 11px 24px;
-      font-size: 14px;
-      border-radius: 8px;
-      border: none;
-      cursor: pointer;
-      transition: background 0.2s;
-    }
-
-    .btn-submit:hover {
-      background: var(--brand-orange-hover);
-    }
-
-    /* Success Message State */
-    #success-message {
-      display: none;
-      text-align: center;
-      padding: 40px 20px;
-    }
-
-    #success-message h3 {
-      font-size: 20px;
-      color: #10B981;
-      margin-bottom: 8px;
-    }
-
-    #success-message p {
-      font-size: 14px;
-      color: var(--text-secondary);
-    }
-
-    .features {
-      padding: 56px 0;
-      border-top: 1px solid var(--border-light);
-    }
-
-    .section-header {
-      text-align: center;
-      max-width: 540px;
-      margin: 0 auto 36px;
-    }
-
-    .section-header h2 {
-      font-size: 22px;
-      font-weight: 700;
-      letter-spacing: -0.015em;
-      margin-bottom: 6px;
-    }
-
-    .section-header p { font-size: 14px; color: var(--text-secondary); }
-
-    .features-grid {
-      display: grid;
-      grid-template-columns: repeat(3, 1fr);
-      gap: 22px;
-    }
-
-    .feature-card {
-      background: #FFFFFF;
-      border: 1px solid var(--border-light);
-      border-radius: 12px;
-      padding: 24px;
-    }
-
-    .feature-icon {
-      width: 34px;
-      height: 34px;
-      border-radius: 8px;
-      background: var(--bg-warm-tint);
-      border: 1px solid var(--border-warm);
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      font-size: 15px;
-      margin-bottom: 14px;
-    }
-
-    .feature-card h3 {
-      font-size: 15.5px;
-      font-weight: 700;
-      margin-bottom: 8px;
-    }
-
-    .feature-card p.desc {
-      font-size: 13.5px;
-      color: var(--text-secondary);
-      margin-bottom: 14px;
-      line-height: 1.55;
-    }
-
-    .feature-bullets {
-      list-style: none;
-      border-top: 1px solid var(--border-light);
-      padding-top: 12px;
-      text-align: left;
-    }
-
-    .feature-bullets li {
-      font-size: 12.5px;
-      color: var(--text-secondary);
-      margin-bottom: 6px;
-      display: flex;
-      align-items: center;
-      gap: 7px;
-    }
-
-    .feature-bullets li::before {
-      content: "-";
-      color: var(--brand-orange);
-      font-weight: 700;
-    }
-
-    .founder-section {
-      background: var(--dark-footer);
-      color: #FFFFFF;
-      padding: 48px 0 30px;
-      text-align: center;
-    }
-
-    .founder-card {
-      max-width: 640px;
-      margin: 0 auto 32px;
-    }
-
-    .founder-card h3 {
-      font-size: 17.5px;
-      font-weight: 700;
-      margin-bottom: 12px;
-    }
-
-    .founder-card p {
-      font-size: 13.5px;
-      color: #CBD5E1;
-      line-height: 1.65;
-      margin-bottom: 12px;
-    }
-
-    .founder-sign {
-      font-size: 12.5px;
-      font-weight: 600;
-      color: var(--brand-orange);
-    }
-
-    .footer-bottom {
-      border-top: 1px solid rgba(255, 255, 255, 0.08);
-      padding-top: 18px;
-      font-size: 11.5px;
-      color: #94A3B8;
-    }
-
-    @media (max-width: 768px) {
-      .features-grid { grid-template-columns: 1fr; }
-      .nav-links { display: none; }
-      .workspace-form { padding: 18px; }
-    }
-  </style>
-</head>
-<body>
-
-  <header>
-    <div class="container nav-inner">
-      <a href="#" class="brand">
-        <span class="brand-badge">D</span>
-        <span>DataRole <span class="ai">AI</span></span>
-      </a>
-      <nav class="nav-links">
-        <a href="#audit-form">Audit Tool</a>
-        <a href="#features">How It Works</a>
-        <a href="#story">Why I Built This</a>
-      </nav>
-      <a href="#audit-form" class="btn btn-primary btn-sm">Run Free Audit</a>
-    </div>
-  </header>
-
-  <section class="hero">
-    <div class="container">
-      <div class="pill-tag">Built for Indian Data Freshers - SQL - Python - Power BI</div>
-      <h1>Tired of "Entry-Level" Data Analyst Jobs Asking for 2 Years of Experience?</h1>
-      <p class="subtitle">Get an honest Evidence-Gap Audit, a 48-hour portfolio project, and an interview pack sent straight to your Gmail.</p>
-      
-      <div class="trust-strip">
-        <span>No fake match scores</span>
-        <span class="divider">-</span>
-        <span>Honest apply-or-fix verdict</span>
-        <span class="divider">-</span>
-        <span>100% Free report</span>
-      </div>
-    </div>
-  </section>
-
-  <section id="audit-form" class="workspace-section">
-    <div class="container">
-      <div class="workspace-window">
-        <div class="workspace-topbar">
-          <div class="workspace-title">
-            <span class="status-dot"></span>
-            <span>Resume & JD Diagnostic Workspace</span>
-          </div>
-          <div class="workspace-eta">Report delivered in ~60s</div>
-        </div>
-
-        <!-- Custom Native Form -->
-        <div class="workspace-body">
-          <form id="auditForm" class="workspace-form" action="YOUR_MAKE_WEBHOOK_URL" method="POST">
-            <div class="form-group">
-              <label class="form-label" for="resume">Paste Your Resume Text</label>
-              <textarea class="form-textarea" id="resume" name="resume" required placeholder="Copy and paste your resume content here..."></textarea>
-            </div>
-
-            <div class="form-group">
-              <label class="form-label" for="jd">Target Job Description (JD)</label>
-              <textarea class="form-textarea" id="jd" name="jd" required placeholder="Paste the target job description here..."></textarea>
-            </div>
-
-            <div class="form-group">
-              <label class="form-label" for="email">Your Gmail Address</label>
-              <input class="form-input" type="email" id="email" name="email" required placeholder="name@gmail.com">
-            </div>
-
-            <div class="form-footer">
-              <span class="privacy-note">Secure AI audit via Gemini API. No third-party sharing.</span>
-              <button type="submit" class="btn-submit">Run Free Audit</button>
-            </div>
-          </form>
-
-          <div id="success-message">
-            <h3>Audit Report on its way!</h3>
-            <p>Your custom mentor analysis has been triggered. Please check your Gmail inbox in about 60 seconds.</p>
-          </div>
-        </div>
-      </div>
-    </div>
-  </section>
-
-  <section id="features" class="features">
-    <div class="container">
-      <div class="section-header">
-        <h2>Everything you need to replace silent rejections</h2>
-        <p>Designed around how hiring managers actually screen fresher resumes in India.</p>
-      </div>
-      
-      <div class="features-grid">
-        <div class="feature-card">
-          <div class="feature-icon">🔍</div>
-          <h3>Evidence-Gap Check</h3>
-          <p class="desc">Listing tools isn't enough. We check if your resume proves practical data handling.</p>
-          <ul class="feature-bullets">
-            <li>Missing technical keywords</li>
-            <li>Before & After bullet fixes</li>
-          </ul>
-        </div>
-
-        <div class="feature-card">
-          <div class="feature-icon">🛠️</div>
-          <h3>48-Hour Proof-of-Work</h3>
-          <p class="desc">No internship? Get a custom weekend mini-project tailored to your target role.</p>
-          <ul class="feature-bullets">
-            <li>Realistic business problem</li>
-            <li>GitHub deliverables checklist</li>
-          </ul>
-        </div>
-
-        <div class="feature-card">
-          <div class="feature-icon">🎯</div>
-          <h3>Naukri & Interview Pack</h3>
-          <p class="desc">Fix your search visibility and prepare for the exact questions recruiters ask.</p>
-          <ul class="feature-bullets">
-            <li>SEO-optimized Naukri headline</li>
-            <li>NotebookLM study prompts</li>
-          </ul>
-        </div>
-      </div>
-    </div>
-  </section>
-
-  <section id="story" class="founder-section">
-    <div class="container">
-      <div class="founder-card">
-        <h3>Why I Built DataRole AI</h3>
-        <p>"Applying for entry-level analytics roles is exhausting. You tweak your resume for hours, hit submit, and hear nothing back. Most resume checkers give you an arbitrary 80% score and ask for money. I built DataRole AI to give freshers the honest truth a senior mentor would share: what's missing, why it matters, and what to build this weekend so your work speaks louder than a blank experience section."</p>
-        <div class="founder-sign">- Built in Hyderabad for Indian Job Seekers</div>
-      </div>
-      <div class="footer-bottom">
-        (c) 2026 DataRole AI (hiremewithai.com) - Career guidance based on user-submitted text.
-      </div>
-    </div>
-  </section>
-
-  <script>
-    // Optional JavaScript to handle smooth submission state if needed
-    document.getElementById('auditForm').addEventListener('submit', function(e) {
-      // If you want standard form redirect, let it submit. 
-      // If your Make.com webhook handles CORS, you can display success message here:
-      // e.preventDefault();
-      // document.getElementById('auditForm').style.display = 'none';
-      // document.getElementById('success-message').style.display = 'block';
-    });
-  </script>
-
-</body>
-</html>
+  });
+})();
